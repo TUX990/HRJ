@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes">
+    <title>HRJ - تشخیص احساسات (رفع مشکل موبایل)</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a1a;
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+        }
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            margin: 10px;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            background: #000;
+            min-height: 300px;
+        }
+        video {
+            width: 100%;
+            height: auto;
+            display: block;
+            transform: scaleX(-1); /* آینه‌ای */
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: auto;
+            pointer-events: none;
+        }
+        .controls {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            justify-content: center;
+            padding: 0 10px;
+        }
+        button {
+            background: #4CAF50;
+            border: none;
+            color: white;
+            padding: 14px 24px;
+            font-size: 18px;
+            border-radius: 40px;
+            cursor: pointer;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+            transition: background 0.2s, transform 0.1s;
+            min-width: 140px;
+            font-weight: bold;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        button:active { transform: scale(0.97); }
+        button:hover { background: #45a049; }
+        button.secondary { background: #2196F3; }
+        button.secondary:hover { background: #0b7dda; }
+        #status {
+            margin: 15px 10px 5px;
+            font-size: 16px;
+            color: #ddd;
+            text-align: center;
+            padding: 12px 20px;
+            white-space: pre-wrap;
+            background: #2a2a2a;
+            border-radius: 40px;
+            display: inline-block;
+            max-width: 90%;
+        }
+        .note {
+            background: #333;
+            padding: 12px;
+            border-radius: 8px;
+            margin: 10px;
+            font-size: 14px;
+            color: #ffd700;
+            text-align: center;
+            border: 1px solid #555;
+        }
+        .warning {
+            background: #5a3e3e;
+            border-color: #ff5555;
+            color: #ffaaaa;
+        }
+        @media (max-width: 600px) {
+            button { font-size: 16px; padding: 12px 20px; min-width: 130px; }
+            #status { font-size: 14px; }
+        }
+    </style>
+</head>
+<body>
+    <h1>🤖 HRJ | تشخیص احساسات چهره</h1>
+    <div class="container">
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+    <div class="controls">
+        <button id="frontCam" class="secondary">📱 دوربین سلفی (جلو)</button>
+        <button id="backCam" class="secondary">📷 دوربین پشت</button>
+    </div>
+    <div id="status">برای شروع، روی یکی از دکمه‌های بالا کلیک کنید.</div>
+    <div class="note" id="permissionNote" style="display: none;">
+        ⚠️ اگر پنجره درخواست دسترسی به دوربین ظاهر نشد:
+        <br>۱. از مرورگر Chrome یا Firefox استفاده کنید.
+        <br>۲. صفحه باید با **HTTPS** یا **localhost** باز شود (فایل محلی کار نمی‌دهد).
+        <br>۳. در تنظیمات مرورگر، دسترسی دوربین برای این سایت مجاز باشد.
+    </div>
+    <div class="note warning" id="fileProtocolWarning" style="display: none;">
+        ⚠️ شما در حال باز کردن این صفحه به صورت فایل محلی (file://) هستید.
+        <br>مرورگرهای موبایل اجازه دسترسی به دوربین را در فایل‌های محلی نمی‌دهند.
+        <br>لطفاً فایل را روی یک سرور (مثلاً با نرم‌افزار Live Server) اجرا کنید.
+    </div>
+
+    <!-- بارگذاری کتابخانه face-api از CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+    <script>
+        (function() {
+            // عناصر صفحه
+            const video = document.getElementById('video');
+            const canvas = document.getElementById('canvas');
+            const statusDiv = document.getElementById('status');
+            const permissionNote = document.getElementById('permissionNote');
+            const fileProtocolWarning = document.getElementById('fileProtocolWarning');
+            let currentStream = null;
+            let detectionInterval = null;
+            let modelsLoaded = false;
+            let modelsLoading = false;
+            let detectionActive = false;
+
+            // بررسی پروتکل فایل
+            if (window.location.protocol === 'file:') {
+                fileProtocolWarning.style.display = 'block';
+            }
+
+            // بررسی پشتیبانی مرورگر
+            function checkBrowserSupport() {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    statusDiv.innerText = '❌ مرورگر شما از دوربین پشتیبانی نمی‌کند. لطفاً از Chrome یا Firefox استفاده کنید.';
+                    return false;
+                }
+                return true;
+            }
+
+            // بارگذاری مدل‌ها (در پس‌زمینه، بعد از کلیک روی دوربین شروع می‌شود)
+            async function loadModels() {
+                if (modelsLoaded || modelsLoading) return;
+                modelsLoading = true;
+                statusDiv.innerText = '⏳ در حال بارگذاری مدل‌های تشخیص چهره... (حدود ۱۰ ثانیه)';
+                try {
+                    const modelUrl = 'https://raw.githubusercontent.com/justadudewhohacks/face-api.js/master/weights';
+                    await Promise.all([
+                        faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
+                        faceapi.nets.faceExpressionNet.loadFromUri(modelUrl)
+                    ]);
+                    modelsLoaded = true;
+                    statusDiv.innerText = '✅ مدل‌ها بارگذاری شدند. تشخیص احساسات فعال است.';
+                    // اگر دوربین در حال کار است، تشخیص را شروع کن
+                    if (currentStream && video.srcObject && !detectionActive) {
+                        startDetection();
+                    }
+                } catch (err) {
+                    console.error('خطا در بارگذاری مدل‌ها:', err);
+                    statusDiv.innerText = '⚠️ خطا در بارگذاری مدل‌ها. تشخیص احساسات کار نمی‌کند، اما دوربین فعال است.';
+                } finally {
+                    modelsLoading = false;
+                }
+            }
+
+            // تنظیم ابعاد کانواس
+            function setCanvasDimensions() {
+                if (video.videoWidth && video.videoHeight) {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                }
+            }
+
+            // شروع تشخیص چهره
+            function startDetection() {
+                if (detectionInterval) clearInterval(detectionInterval);
+                if (!video.videoWidth || !video.videoHeight) {
+                    video.addEventListener('loadedmetadata', function onMeta() {
+                        video.removeEventListener('loadedmetadata', onMeta);
+                        setCanvasDimensions();
+                        startDetection();
+                    }, { once: true });
+                    return;
+                }
+
+                setCanvasDimensions();
+                detectionActive = true;
+
+                detectionInterval = setInterval(async () => {
+                    if (!modelsLoaded || !detectionActive || video.paused || video.readyState < 2) return;
+                    try {
+                        const detections = await faceapi.detectAllFaces(video,
+                            new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+                            .withFaceExpressions();
+                        drawDetections(detections);
+                    } catch (err) {
+                        console.error('خطا در تشخیص:', err);
+                    }
+                }, 150);
+            }
+
+            // رسم نتایج
+            function drawDetections(detections) {
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                ctx.lineWidth = 2;
+                ctx.font = 'bold 18px "Segoe UI", "Tahoma", "Noto Sans", system-ui, sans-serif';
+                ctx.textBaseline = 'top';
+                ctx.direction = 'rtl';
+                ctx.textAlign = 'center';
+
+                detections.forEach(det => {
+                    const box = det.detection.box;
+                    const expressions = det.expressions;
+
+                    let maxExpr = '';
+                    let maxProb = 0;
+                    for (let [expr, prob] of Object.entries(expressions)) {
+                        if (prob > maxProb) { maxProb = prob; maxExpr = expr; }
+                    }
+
+                    const emotionMap = {
+                        'angry': '😠 عصبانی', 'disgusted': '🤢 متنفر', 'fearful': '😨 ترسیده',
+                        'happy': '😊 خوشحال', 'neutral': '😐 معمولی', 'sad': '😢 ناراحت',
+                        'surprised': '😲 متعجب'
+                    };
+                    const displayEmotion = emotionMap[maxExpr] || maxExpr;
+
+                    let { x, y, width, height } = box;
+                    let mirroredX = canvas.width - x - width;
+
+                    ctx.strokeStyle = '#00ff00';
+                    ctx.strokeRect(mirroredX, y, width, height);
+
+                    ctx.fillStyle = '#00ff00';
+                    ctx.fillRect(mirroredX, y - 30, width, 30);
+
+                    ctx.fillStyle = '#000000';
+                    ctx.fillText(displayEmotion, mirroredX + width / 2, y - 25);
+                });
+            }
+
+            // توقف استریم قبلی
+            function stopCurrentStream() {
+                if (currentStream) {
+                    currentStream.getTracks().forEach(track => track.stop());
+                    currentStream = null;
+                }
+                if (detectionInterval) {
+                    clearInterval(detectionInterval);
+                    detectionInterval = null;
+                }
+                detectionActive = false;
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+
+            // شروع دوربین (در پاسخ به کلیک کاربر)
+            async function startCamera(facingMode = 'user') {
+                if (!checkBrowserSupport()) return;
+
+                // اگر پروتکل file است، هشدار داده شده، اما باز هم تلاش می‌کنیم (ممکن است بعضی مرورگرها اجازه دهند)
+                stopCurrentStream();
+
+                try {
+                    statusDiv.innerText = '⏳ درخواست دسترسی به دوربین... لطفاً اجازه دهید.';
+                    
+                    // درخواست دسترسی - این خط باید مستقیماً در پاسخ به کلیک کاربر اجرا شود
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        video: {
+                            facingMode: facingMode,
+                            width: { ideal: 640 },
+                            height: { ideal: 480 }
+                        }
+                    });
+
+                    // اگر موفق بود
+                    currentStream = stream;
+                    video.srcObject = stream;
+
+                    // تلاش برای پخش ویدئو
+                    try {
+                        await video.play();
+                    } catch (playErr) {
+                        console.warn('خطای پخش ویدئو:', playErr);
+                    }
+
+                    statusDiv.innerText = '✅ دوربین روشن شد. در حال بارگذاری مدل‌ها...';
+                    permissionNote.style.display = 'none';
+
+                    // بارگذاری مدل‌ها (اگر قبلاً بارگذاری نشده)
+                    if (!modelsLoaded && !modelsLoading) {
+                        loadModels();
+                    }
+
+                    // تنظیم ابعاد و شروع تشخیص (اگر مدل‌ها از قبل آماده باشند)
+                    video.addEventListener('loadedmetadata', function onMeta() {
+                        video.removeEventListener('loadedmetadata', onMeta);
+                        setCanvasDimensions();
+                        if (modelsLoaded) {
+                            startDetection();
+                        }
+                    }, { once: true });
+
+                } catch (err) {
+                    console.error('خطای دوربین:', err);
+                    let errorMsg = '❌ دسترسی به دوربین ممکن نیست.';
+                    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+                        errorMsg = '❌ دسترسی به دوربین رد شد. لطفاً در تنظیمات مرورگر مجوز دهید.';
+                    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                        errorMsg = '❌ دوربینی یافت نشد.';
+                    } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+                        errorMsg = '❌ دوربین در حال استفاده توسط برنامه دیگر است.';
+                    } else if (err.name === 'OverconstrainedError') {
+                        errorMsg = '❌ تنظیمات دوربین سازگار نیست.';
+                    }
+                    statusDiv.innerText = errorMsg;
+                    permissionNote.style.display = 'block';
+                }
+            }
+
+            // رویدادهای دکمه‌ها
+            document.getElementById('frontCam').addEventListener('click', () => {
+                startCamera('user');
+            });
+            document.getElementById('backCam').addEventListener('click', () => {
+                startCamera('environment');
+            });
+
+            // بررسی اولیه: اگر مدل‌ها از قبل لود شده باشند (در صورت اتصال اینترنت سریع)
+            // ولی فعلاً چیزی را شروع نمی‌کنیم تا کاربر کلیک کند
+            // می‌توانیم مدل‌ها را در background بارگذاری کنیم تا بعد از کلیک سریع‌تر باشد
+            // اما برای اطمینان از درخواست سریع دوربین، مدل‌ها را بعد از کلیک بارگذاری می‌کنیم.
+            // اگر خواستید مدل‌ها زودتر بارگذاری شوند، خط زیر را فعال کنید:
+            // loadModels();
+        })();
+    </script>
+</body>
+</html>
